@@ -33,11 +33,23 @@ jobs:
 
       - name: Resolve latest upstream release
         id: up
+        env:
+          # Authenticated calls get a per-token rate limit; unauthenticated calls
+          # share a 60/h limit per runner IP and intermittently 403.
+          GH_TOKEN: ${{ github.token }}
         run: |
-          tag=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/new-usemame/Calibre-Web-NextGen/releases/latest" \
-            | jq -r '.tag_name // empty')
-          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+          tag=""
+          for attempt in 1 2 3 4 5; do
+            tag=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/new-usemame/Calibre-Web-NextGen/releases/latest" \
+              | jq -r '.tag_name // empty') && [ -n "$tag" ] && break
+            echo "attempt ${attempt} failed, retrying..."
+            tag=""
+            sleep $((attempt * 10))
+          done
+          if [ -z "$tag" ]; then
             echo "could not resolve upstream release"; exit 1
           fi
           echo "tag=$tag"         >> "$GITHUB_OUTPUT"
