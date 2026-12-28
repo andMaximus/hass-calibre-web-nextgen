@@ -8,9 +8,8 @@ on:
     branches: [main]
     paths: ["calibre-web-nextgen/**"]
 
-permissions:
-  contents: write
-  packages: write
+# Least privilege: nothing by default; each job below asks for only what it needs.
+permissions: {}
 
 concurrency:
   group: upstream-sync
@@ -24,12 +23,16 @@ jobs:
   #    committed yet) and hand the resulting add-on folder to the later jobs.
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
       bump: ${{ steps.flags.outputs.bump }}
       tag: ${{ steps.up.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Resolve latest upstream release
         id: up
@@ -52,6 +55,12 @@ jobs:
           if [ -z "$tag" ]; then
             echo "could not resolve upstream release"; exit 1
           fi
+          # The tag is attacker-influenced input (it comes from another account's
+          # release). Accept only a plain version string so it can never carry shell
+          # syntax or newlines into later steps or $GITHUB_OUTPUT.
+          if ! [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "refusing unexpected upstream tag format"; exit 1
+          fi
           echo "tag=$tag"         >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
@@ -65,8 +74,11 @@ jobs:
 
       - name: Flag bump
         id: flags
+        env:
+          UP_VERSION: ${{ steps.up.outputs.version }}
+          CUR_VERSION: ${{ steps.cur.outputs.version }}
         run: |
-          if [ "${{ steps.up.outputs.version }}" != "${{ steps.cur.outputs.version }}" ]; then
+          if [ "$UP_VERSION" != "$CUR_VERSION" ]; then
             echo "bump=true"  >> "$GITHUB_OUTPUT"
           else
             echo "bump=false" >> "$GITHUB_OUTPUT"
@@ -99,6 +111,7 @@ jobs:
         id: ver
         run: |
           v=$(awk -F'"' '/^version:/{print $2; exit}' calibre-web-nextgen/config.yaml)
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "unexpected add-on version format"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
@@ -111,6 +124,9 @@ jobs:
   #    one arch does not cancel the other, and a failed arch can be re-run alone.
   build:
     needs: prepare
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -129,12 +145,18 @@ jobs:
           path: calibre-web-nextgen
 
       - name: Log in to GHCR
-        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
 
       - name: Check whether this image already exists
         id: exists
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          img="${IMAGE_PREFIX}/${{ matrix.arch }}-hass-calibre-web-nextgen:${{ needs.prepare.outputs.version }}"
+          img="${IMAGE_PREFIX}/${ARCH}-hass-calibre-web-nextgen:${VERSION}"
           if docker buildx imagetools inspect "$img" >/dev/null 2>&1; then
             echo "built=true"  >> "$GITHUB_OUTPUT"
           else
@@ -143,16 +165,19 @@ jobs:
 
       - name: Build and push
         if: steps.exists.outputs.built == 'false'
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          base="${IMAGE_PREFIX}/${{ matrix.arch }}-hass-calibre-web-nextgen"
-          v="${{ needs.prepare.outputs.version }}"
+          base="${IMAGE_PREFIX}/${ARCH}-hass-calibre-web-nextgen"
           docker build \
-            --platform "${{ matrix.platform }}" \
-            -t "$base:$v" \
+            --platform "$PLATFORM" \
+            -t "$base:$VERSION" \
             -t "$base:latest" \
             calibre-web-nextgen
-          docker push "$base:$v"
+          docker push "$base:$VERSION"
           docker push "$base:latest"
 
   # 3. Only after BOTH images exist, commit the bump so HA never offers an
@@ -161,6 +186,8 @@ jobs:
     needs: [prepare, build]
     if: needs.prepare.outputs.bump == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
 
