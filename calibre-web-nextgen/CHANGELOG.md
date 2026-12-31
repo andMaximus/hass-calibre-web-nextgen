@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.131
+
+- Track upstream Calibre-Web-NextGen [`v4.1.131`](https://github.com/new-usemame/Calibre-Web-NextGen/releases/tag/v4.1.131).
+
+
 ## 4.1.127
 
 - Track upstream Calibre-Web-NextGen [`v4.1.127`](https://github.com/new-usemame/Calibre-Web-NextGen/releases/tag/v4.1.127).
